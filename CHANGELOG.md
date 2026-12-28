@@ -4,6 +4,21 @@ All notable releases and features shipped in **OpenFace** (`https://openface.co`
 
 ---
 
+## [v0.5.2] — WebSeed Throughput Upgrades (Redirect Reuse & 1 MiB Range Coalescing), Referer/401 Fixes & Seeder Dashboard Charts/Disk/Tooltips
+
+- **WebSeed Redirect Target Reuse & 1 MiB Range Coalescing (Issues #55 & #56 — `pkg/p2p`):**
+  - Added a bounded in-memory **WebSeed redirect target cache** (`webSeedRedirectCache`, 512-entry LRU, never persisted to disk, cleared on `Engine.Close()`) in `safeWebSeedRoundTripper` to reuse resolved final CDN targets across Range requests with signed URL expiry parsing (`X-Amz-Date`+`X-Amz-Expires`, `Expires`, `exp` clamped to `[10s, 5m]`), full `isSafePublicWebSeed` SSRF checks, `--hf-mirrors` loop protection, and transparent CAS eviction + origin refresh on expiry or errors.
+  - Added a bounded **1 MiB aligned WebSeed Range read-ahead / coalescing buffer** (`webSeedRangeCache`, 32 MiB RAM cap, `singleflight` deduplication with ref-counted cancellation, sorted coalesced overlap eviction for corrupt-mirror retries, automatic `noCoalesce` fallback on capped `206` / `400` / `403` / `416` / slow-link timeout / oversized `200` responses, and automatic bypass when explicit download rate limits are active) so shortened 16 KiB BitTorrent blocks no longer collapse WebSeed download throughput.
+- **Cross-Origin `Referer` / Credential Stripping & Anonymous `401` WebSeed Loop Fix (Issue #54 — `pkg/p2p`, `pkg/fastfetch`, `cmd/openface-api`):**
+  - Stripped `Referer`, `Cookie`, `Authorization`, and `Proxy-Authorization` on rewritten `--hf-mirrors` WebSeed requests and cross-host redirects in `safeWebSeedRoundTripper` and `fastfetch.SafeCheckRedirect`, plus `Referrer-Policy: no-referrer` on `/ws/` redirects (preventing HTTP `416` anti-hotlink rejections from `hf-mirror.com` on rewritten `openface.co/ws/` redirects).
+  - Normalized anonymous HTTP `401 Unauthorized` WebSeed responses (when all tried origins/mirrors return `401`) to `403 Forbidden` so `anacrolix/torrent` marks privatized/deleted upstream files unavailable on WebSeeds cleanly instead of retrying every 60 seconds indefinitely while P2P peers remain active.
+- **Seeder Dashboard Y-Axis Scales, Split Charts, Linux Cgroup Disk I/O & Contextual Help (PR #53 by `@darkmatter2222` — `pkg/seeder`, `docs/seeder-dashboard.md`):**
+  - Added aligned chart Y-axis ticks & units (`chartScale`) across `/dashboard` and the zero-JS `/` daily delivery bar chart, a Split vs. Overlay bandwidth chart toggle, Linux cgroup v2 disk read/write throughput & IOPS cards, contextual `(i)` metric explanation tooltips (`insights.js`), strengthened CSV formula neutralization for leading `\t`/`\r`, and `scripts/test-seeder-dashboard.cjs` CI coverage.
+- **CI Isolation (`.github/workflows/macos.yml`, `.github/workflows/release.yml`):**
+  - Split `test-macos` into its own `macos-15` workflow with `workflow_dispatch` so GitHub Actions macOS runner pool queue cancellations no longer fail `OpenFace CI & Release` while keeping Linux `GOOS=darwin` cross-compilation mandatory.
+
+---
+
 ## [v0.5.1] — Restricted-Network Proxy/Mirror Fixes, Read-Only Local Seeder Dashboard & Catalog Snapshot Efficiency
 
 - **Read-Only Local Seeder Dashboard & File Inventory Analytics (PR #37 by `@darkmatter2222`, Issue #5 — `pkg/seeder`, `pkg/p2p`):**

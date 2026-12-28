@@ -52,7 +52,7 @@ import (
 	"github.com/openface-ai/openface/pkg/worker"
 )
 
-var version = "0.5.1"
+var version = "0.5.2"
 
 const exitCodeCatalogNotFound = 44
 
