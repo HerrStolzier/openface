@@ -124,15 +124,23 @@ jobs:
           git commit -m "chore(catalog): sync ${ENTRIES} verified archives (${STAMP})"
           git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push origin HEAD:main
 
-      - name: Push catalog mirror to optional Codeberg mirror
+      - name: Push compact single-commit catalog mirror to optional Codeberg mirror
         if: ${{ inputs.dry_run != true }}
         env:
           CODEBERG_MIRROR_TOKEN: ${{ secrets.CODEBERG_MIRROR_TOKEN || secrets.CODEBERG_TOKEN }}
           CODEBERG_MIRROR_REPO: ${{ vars.CODEBERG_MIRROR_REPO }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           if [ -z "${CODEBERG_MIRROR_TOKEN:-}" ]; then
             echo "::notice::CODEBERG_MIRROR_TOKEN / CODEBERG_TOKEN not set; skipping optional Codeberg push."
+            exit 0
+          fi
+          # Keep Codeberg well within its 750 MiB org Git quota even under Forgejo's
+          # reflog retention window: push weekly on Sundays for scheduled runs, or
+          # immediately on manual workflow_dispatch.
+          if [ "${EVENT_NAME}" = "schedule" ] && [ "$(date -u +%u)" != "7" ]; then
+            echo "::notice::Skipping Codeberg catalog mirror on non-Sunday scheduled run (weekly quota guard; use workflow_dispatch to sync immediately)."
             exit 0
           fi
           TARGET_CODEBERG_REPO="${CODEBERG_MIRROR_REPO:-openface-ai/openface-catalog-mirror}"
@@ -145,23 +153,28 @@ jobs:
           echo "::add-mask::${B64_AUTH}"
           AUTH_HEADER="AUTHORIZATION: basic ${B64_AUTH}"
 
+          ENTRIES="$(wc -l < ./mirror-export/catalog.jsonl | tr -d '[:space:]')"
+          STAMP="$(date -u +%Y-%m-%d)"
+
+          # Build a compact single-commit orphan mirror containing only catalog.jsonl.gz,
+          # README.md, and SHA256SUMS.txt (~40 MB instead of ~300 MB/commit growing daily).
+          # OpenFace clients (pkg/mirror/mirror.go) fetch catalog.jsonl.gz first.
           rm -rf ./codeberg-repo
-          git -c "http.https://codeberg.org/.extraheader=${AUTH_HEADER}" clone --depth 1 "https://codeberg.org/${TARGET_CODEBERG_REPO}.git" ./codeberg-repo
-          if ! git -C ./codeberg-repo rev-parse --verify HEAD >/dev/null 2>&1; then
-            git -C ./codeberg-repo checkout -B main
-          fi
-          rm -rf ./codeberg-repo/manifests ./codeberg-repo/catalog.jsonl ./codeberg-repo/catalog.jsonl.gz ./codeberg-repo/README.md ./codeberg-repo/SHA256SUMS.txt
-          cp -R ./mirror-export/. ./codeberg-repo/
+          mkdir -p ./codeberg-repo
+          cp ./mirror-export/catalog.jsonl.gz ./codeberg-repo/catalog.jsonl.gz
+          cp ./mirror-export/README.md ./codeberg-repo/README.md
+          (
+            cd ./codeberg-repo
+            sha256sum README.md catalog.jsonl.gz | LC_ALL=C sort -k2 > SHA256SUMS.txt
+            sha256sum -c --strict SHA256SUMS.txt >/dev/null
+          )
 
           cd ./codeberg-repo
+          git init -q
+          git checkout -q -B main
           git config user.name "openface-catalog-bot"
           git config user.email "catalog-bot@openface.co"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "::notice::Codeberg catalog mirror is already up to date."
-            exit 0
-          fi
-          STAMP="$(date -u +%Y-%m-%d)"
-          ENTRIES="$(wc -l < catalog.jsonl)"
-          git commit -m "chore(catalog): sync ${ENTRIES} verified archives (${STAMP})"
-          git -c "http.https://codeberg.org/.extraheader=${AUTH_HEADER}" push origin HEAD:main
+          git add README.md catalog.jsonl.gz SHA256SUMS.txt
+          git commit -q -m "chore(catalog): sync ${ENTRIES} verified archives (${STAMP})"
+          git -c "http.https://codeberg.org/.extraheader=${AUTH_HEADER}" push --force "https://codeberg.org/${TARGET_CODEBERG_REPO}.git" HEAD:refs/heads/main
+          echo "Successfully pushed compact single-commit catalog.jsonl.gz mirror (${ENTRIES} entries) to Codeberg (${TARGET_CODEBERG_REPO})."
